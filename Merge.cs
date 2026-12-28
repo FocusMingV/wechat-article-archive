@@ -71,7 +71,8 @@ class Book:IDisposable {
 }
 
 class Input {
- public int id,n,skip; public string path; public string group{get{return "群"+"ABC"[id];}}
+ public int id,n,skip; public string path; public bool unlabeled;
+ public string group{get{return unlabeled?"原文":"群"+"ABC"[id];}}
  public List<string> warnings=new List<string>();
  static IEnumerable<XElement> Elements(ZipArchiveEntry entry,string tag){
   using(var f=entry.Open())using(var r=XmlReader.Create(f,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null})){
@@ -249,6 +250,8 @@ class Choice {
   }
   if(groups.Count>1&&groups.All(g=>groups.Any(t=>t.Key.Contains(g.Key)&&t.Key.Length==groups.Max(z=>z.Key.Length)))){
    top=groups.OrderByDescending(z=>z.Key.Length).First();decision="疑似截断，暂取较全段";
+  }else if(variants[0].a.input.unlabeled){
+   decision=groups.Count>1?"暂选换行少、较长段":variants.Count>1?"相同段落已合并":"收录";
   }else if(groups.Count>1){
    decision=top.Select(p=>p.a.input.id).Distinct().Count()>groups[1].Select(p=>p.a.input.id).Distinct().Count()?"多群相同，暂选多数":"同票，优先换行少、较长段";
   }else decision=Groups(variants).Contains("、")?"跨群一致":"单群收录";
@@ -322,10 +325,12 @@ class Merge {
   int n=Math.Min(130,s.Length);if(n>0&&Char.IsHighSurrogate(s[n-1]))n--;return s.Substring(0,n);
  }
  public static string Run(string[] paths,string output,Action<string> update,bool demo){
+  // A single input has no group label. In comparison mode, empty slots retain their positions.
+  bool single=paths.Length==1;
   var sources=new List<Input>();var all=new List<Article>();
   for(int i=0;i<paths.Length;i++){
    if(String.IsNullOrEmpty(paths[i]))continue;
-   var f=new Input{id=i,path=paths[i]};sources.Add(f);update("读取 "+f.group+" …");
+   var f=new Input{id=i,path=paths[i],unlabeled=single};sources.Add(f);update("读取 "+f.group+" …");
    var loaded=Parser.Read(f);all.AddRange(loaded);
    if(loaded.Count==0)f.warnings.Add("未识别到期号，请检查原表标题及换行");
   }
@@ -334,16 +339,23 @@ class Merge {
   string label=demo?"样例_三群模拟":"文章汇编";
   if(!Directory.Exists(output))Directory.CreateDirectory(output);
   string xlsx=Path.Combine(output,label+".xlsx"),txt=Path.Combine(output,label+".txt");
-  update("写入汇编、各群原段和核对清单 …");
+  update("写入汇编、原段和核对清单 …");
   using(var b=new Book(xlsx)){
-   b.Tab("期目","日期与分组|群 A|群 B|群 C|本期未见于|段数|从部分群补入|异文段数|核对提示|原文开头|无期号索引",24,10,10,10,16,10,16,13,51,64,15);
+   if(single)b.Tab("期目","日期与分组|原文份数|段数|异文段数|核对提示|原文开头|无期号索引",24,13,10,13,51,64,15);
+   else b.Tab("期目","日期与分组|群 A|群 B|群 C|本期未见于|段数|从部分群补入|异文段数|核对提示|原文开头|无期号索引",24,10,10,10,16,10,16,13,51,64,15);
    foreach(var j in issues){
     var lead=j.lines.FirstOrDefault();
-    b.Row(j.problems.Count>0,j.name,j.Has(0),j.Has(1),j.Has(2),j.missing,j.lines.Count.ToString(),j.lines.Count(z=>z.missing!="").ToString(),j.lines.Count(z=>z.conflict).ToString(),String.Join(" / ",j.problems.Distinct()),lead==null?"":Preview(lead.pick.text),j.undatedId);
+    string conflicts=j.lines.Count(z=>z.conflict).ToString(),notes=String.Join(" / ",j.problems.Distinct()),preview=lead==null?"":Preview(lead.pick.text);
+    if(single)b.Row(j.problems.Count>0,j.name,j.copies.Count.ToString(),j.lines.Count.ToString(),conflicts,notes,preview,j.undatedId);
+    else b.Row(j.problems.Count>0,j.name,j.Has(0),j.Has(1),j.Has(2),j.missing,j.lines.Count.ToString(),j.lines.Count(z=>z.missing!="").ToString(),conflicts,notes,preview,j.undatedId);
    }
-   b.Tab("逐段汇编","日期与分组|段标或署名|汇编文字（有异文时为暂选）|采用来源|该段未见于|处理情况|选段位置|无期号索引",24,24,94,19,17,27,27,15);
-   foreach(var j in issues)foreach(var c in j.lines)b.Row(c.conflict,j.name,c.pick.key,c.pick.text,c.from,c.missing,c.decision,c.pick.a.input.group+" "+c.pick.pos,j.undatedId);
-   b.Tab("核对清单","日期与分组|段标或群|情况|来源|原文或定位提示|无期号索引",25,25,48,23,100,15);
+   if(single)b.Tab("逐段汇编","日期与分组|段标或署名|汇编文字（有异文时为暂选）|处理情况|选段位置|无期号索引",24,24,94,27,27,15);
+   else b.Tab("逐段汇编","日期与分组|段标或署名|汇编文字（有异文时为暂选）|采用来源|该段未见于|处理情况|选段位置|无期号索引",24,24,94,19,17,27,27,15);
+   foreach(var j in issues)foreach(var c in j.lines){
+    if(single)b.Row(c.conflict,j.name,c.pick.key,c.pick.text,c.decision,c.pick.pos,j.undatedId);
+    else b.Row(c.conflict,j.name,c.pick.key,c.pick.text,c.from,c.missing,c.decision,c.pick.a.input.group+" "+c.pick.pos,j.undatedId);
+   }
+   b.Tab("核对清单","日期与分组|"+(single?"段标或项目":"段标或群")+"|情况|来源|原文或定位提示|无期号索引",25,25,48,23,100,15);
    foreach(var f in sources)foreach(var w in f.warnings)b.Row(true,"未归期",f.group,"查看原始导出",f.group,w);
    foreach(var j in issues){
     if(j.missing!="")b.Row(false,j.name,"期目","本期未见于 "+j.missing,j.source,"请检查这些群的导出时间范围和原始标题",j.undatedId);
@@ -352,12 +364,12 @@ class Merge {
      foreach(var p in c.variants)b.Row(true,j.name,p.key,(p==c.pick?"暂选":"对照")+" · "+c.decision,p.a.input.group+" "+p.pos,p.text,j.undatedId);
     }
    }
-   b.Tab("各群原段","日期与分组|群|本期起点|段标或署名|原段文字|段落起点|与暂选对比|无期号索引",24,10,28,24,93,29,18,15);
+   b.Tab(single?"原段":"各群原段","日期与分组|"+(single?"来源":"群")+"|本期起点|段标或署名|原段文字|段落起点|与暂选对比|无期号索引",24,10,28,24,93,29,18,15);
    foreach(var j in issues)foreach(var c in j.lines)foreach(var p in c.variants){
     bool diff=Choice.Canon(p.text)!=Choice.Canon(c.pick.text);
     b.Row(diff,j.name,p.a.input.group,p.a.start,p.key,p.text,p.pos,p==c.pick?"采用":diff?"异文":"相同",j.undatedId);
    }
-   b.Tab("各群全文","日期与分组|群|起始位置|分段序号|全文（按序直接拼合）|无期号索引",33,10,22,13,100,15);
+   b.Tab(single?"全文":"各群全文","日期与分组|"+(single?"来源":"群")+"|起始位置|分段序号|全文（按序直接拼合）|无期号索引",33,10,22,13,100,15);
    foreach(var j in issues)foreach(var a in j.copies.OrderBy(x=>x.input.id)){
     string source=a.Original();int k=0;
     for(int i=0;i<source.Length;){
@@ -369,11 +381,11 @@ class Merge {
    }
    b.Tab("导入说明","来源|文件或项目|读取行数|识别篇次|未归期非空行|说明",15,50,14,14,19,79);
    foreach(var f in sources)b.Row(false,f.group,"本地输入 "+f.group,f.n.ToString(),all.Count(t=>t.input==f).ToString(),f.skip.ToString(),demo?"模拟拆分样文，仅演示补段。样文陈述未经核实。":"行号及屏号对应输入。未归期行可能是普通聊天或识别遗漏，原表请保留。");
-   b.Row(false,"全文","按群、按来源位置保留","","","","采集器 TXT 的原文保留换行。非标准导出和 Excel 输入按识别的标题、段落复原。长文请使用编辑栏阅读。");
+   b.Row(false,"全文",single?"保留每份原文和起始位置":"按群、按来源位置保留","","","","采集器 TXT 的原文保留换行。非标准导出和 Excel 输入按识别的标题、段落复原。长文请使用编辑栏阅读。");
    b.Row(false,"无期号","日期和分组留空","","","","缺少有效日期的文章按全文逐字比对，内容不同时分开保留。待核索引只用于关联本次结果中的工作表。");
    b.Row(false,"段落","自动识别","","","","根据正文中的段标和署名对齐。同一段标重复时，比较对应内容和出现次数。");
-   b.Row(false,"比对","相同日期和分组","","","","期目中的横线表示本次未见记录或未加载该群。异文在核对清单中逐版保留。");
-   b.Row(false,"规则","同段异文","","","","对比时折合全半角和部分空白。疑似截断先取包含其他版本的段落，否则优先不同群支持数，平票优先换行少、较长者。同群转发不重复投票。");
+   b.Row(false,"比对","相同日期和分组","","","",(single?"期目中的原文份数包含重复收录。":"期目中的横线表示本次未见记录或未加载该群。")+"异文在核对清单中逐版保留。");
+   b.Row(false,"规则","同段异文","","","","对比时折合全半角和部分空白。疑似截断先取包含其他版本的段落，否则"+(single?"优先换行少、较长者。":"优先不同群支持数，平票优先换行少、较长者。同群转发不重复投票。"));
    b.Row(false,"范围","仅处理有标题的文章","","","","同一标题下首段明显不同的内容分开列出。请核对分组、重复段标和暂选文本。");
   }
   using(var w=new StreamWriter(txt,false,new UTF8Encoding(true))){
@@ -390,7 +402,8 @@ class Merge {
  }
 }
 class Window:Form {
- TextBox[] boxes=new TextBox[3]; Button go,folder;Label status;string last="";bool running;
+ TextBox[] boxes=new TextBox[3]; TextBox original;CheckBox compare;
+ Button go,folder;Label status;string last="";bool running;
  Color ink=Color.FromArgb(22,55,66),teal=Color.FromArgb(4,103,96);
  Label TextAt(string s,int x,int y,int w,int h,int size,bool bold=false){
   var t=new Label{Text=s,Left=x,Top=y,Width=w,Height=h,ForeColor=ink,Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel)};Controls.Add(t);return t;
@@ -399,45 +412,64 @@ class Window:Form {
   var b=new Button{Text=s,Left=x,Top=y,Width=width,Height=40,BackColor=teal,ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
   b.FlatAppearance.BorderSize=0;b.Click+=fn;Controls.Add(b);return b;
  }
+ TextBox FileRow(string label,int y,List<Control> rows){
+  rows.Add(TextAt(label,29,y+7,59,34,17,true));
+  var box=new TextBox{Left=96,Top=y+5,Width=453,ReadOnly=true,BackColor=Color.White,BorderStyle=BorderStyle.FixedSingle,AccessibleName=label};
+  Controls.Add(box);rows.Add(box);
+  rows.Add(ButtonAt("选择文件",562,y-2,99,delegate{
+   using(var d=new OpenFileDialog{Filter="微信导出表或文本|*.xlsx;*.txt",Multiselect=false}){
+    if(d.ShowDialog()==DialogResult.OK)box.Text=d.FileName;
+   }
+  }));
+  var clear=ButtonAt("清空",668,y-2,56,delegate{box.Clear();});
+  clear.BackColor=Color.FromArgb(86,108,116);rows.Add(clear);
+  return box;
+ }
  public Window(){
-  Text="文章归档  ·  三群对照";BackColor=Color.FromArgb(248,251,250);ClientSize=new Size(750,516);
+  Text="文章归档  ·  汇总与对照";BackColor=Color.FromArgb(248,251,250);ClientSize=new Size(750,516);
   StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
   Font=new Font("Microsoft YaHei UI",15,GraphicsUnit.Pixel);AutoScaleMode=AutoScaleMode.None;
-  TextAt("文章归档  ·  三群对照",20,20,590,44,27,true);
-  TextAt("选择 1 至 3 个群的原文 TXT 或导出表，请确认各文件只含待整理的文章。",28,76,696,36,16);
-  for(int k=0;k<3;k++){
-   int i=k,y=120+60*k;
-   TextAt("群 "+"ABC"[k],29,y+7,59,34,17,true);
-   boxes[k]=new TextBox{Left=96,Top=y+5,Width=453,ReadOnly=true,BackColor=Color.White,BorderStyle=BorderStyle.FixedSingle};
-   Controls.Add(boxes[k]);
-   ButtonAt("选择文件",562,y-2,99,delegate{
-    using(var d=new OpenFileDialog{Filter="微信导出表或文本|*.xlsx;*.txt",Multiselect=false}){
-     if(d.ShowDialog()==DialogResult.OK)boxes[i].Text=d.FileName;
-    }
-   });
-   ButtonAt("清空",668,y-2,56,delegate{boxes[i].Clear();}).BackColor=Color.FromArgb(86,108,116);
-  }
+  TextAt(Text,20,20,550,44,27,true);
+  compare=new CheckBox{Text="多群对照",Left=611,Top=24,Width=112,Height=32,ForeColor=teal};Controls.Add(compare);
+  var hint=TextAt("",28,76,696,36,16);
+  var singleRow=new List<Control>();var groupRows=new List<Control>();
+  original=FileRow("原文",120,singleRow);
+  for(int k=0;k<3;k++)boxes[k]=FileRow("群 "+"ABC"[k],120+60*k,groupRows);
   go=ButtonAt("选择保存位置并汇总",28,310,223,delegate{Start();});
   folder=ButtonAt("打开结果文件夹",267,310,191,delegate{if(Directory.Exists(last))System.Diagnostics.Process.Start("explorer.exe","\""+last+"\"");});folder.Enabled=false;
-  status=TextAt(Series.Title+"  ·  同日期、同分组的文章按段标和署名补齐。请核对异文后再使用汇编稿。",28,371,694,78,16,true);
+  status=TextAt("",28,371,694,78,16,true);
   status.Padding=new Padding(9);status.BackColor=Color.FromArgb(226,241,239);
-  TextAt("本机处理  ·  原文件保持不变  ·  结果包含群聊文字，请选择私密目录",28,469,705,32,15);
+  var footer=TextAt("本机处理  ·  原文件保持不变  ·  结果包含群聊文字，请选择私密目录",28,469,705,32,15);
+  Action setMode=delegate{
+   bool multi=compare.Checked;
+   foreach(var c in singleRow)c.Visible=!multi;
+   foreach(var c in groupRows)c.Visible=multi;
+   int offset=multi?0:120;
+   go.Top=folder.Top=310-offset;status.Top=371-offset;footer.Top=469-offset;
+   ClientSize=new Size(750,516-offset);
+   hint.Text=(multi?"按群选择 1 至 3 份":"选择一份")+"原文 TXT 或导出表，请确认文件只含待整理的文章。";
+   status.Text=Series.Title+"  ·  "+(multi?"同日期、同分组的文章按段标和署名补齐。":"直接整理单份原文，无需指定群标签。")+"请核对异文后再使用汇编稿。";
+   last="";folder.Enabled=false;
+  };
+  compare.CheckedChanged+=delegate{setMode();};setMode();
   FormClosing+=delegate(object s,FormClosingEventArgs e){e.Cancel=running;};
  }
  void Start(){
-  string[] paths=boxes.Select(t=>t.Text).ToArray();var valid=paths.Where(s=>s!="").ToArray();
-  if(!valid.Any()||valid.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=valid.Length){status.Text="请至少选择一份文件，各群不能使用同一路径。";return;}
+  string[] paths=compare.Checked?boxes.Select(t=>t.Text).ToArray():new[]{original.Text};
+  var valid=paths.Where(s=>s!="").ToArray();
+  if(!valid.Any()){status.Text="请先选择原文文件。";return;}
+  if(valid.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=valid.Length){status.Text="各群不能使用同一路径。";return;}
   using(var d=new FolderBrowserDialog{Description="选择本地私密目录，将新建带时间的汇总文件夹"}){
    if(d.ShowDialog()!=DialogResult.OK)return;
    if(d.SelectedPath.StartsWith(@"\\")||valid.Any(s=>s.StartsWith(@"\\"))){status.Text="请将数据放在本地目录。";return;}
-   last=Path.Combine(d.SelectedPath,"三群汇总_"+DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+   last=Path.Combine(d.SelectedPath,(compare.Checked?"三群汇总_":"文章汇总_")+DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
   }
-  running=true;foreach(Control b in Controls)if(b is Button)b.Enabled=false;
+  running=true;compare.Enabled=false;foreach(Control b in Controls)if(b is Button)b.Enabled=false;
   var t1=new Thread(delegate(){
    string message;
    try{message=Merge.Run(paths,last,s=>BeginInvoke((Action)(()=>status.Text=s)),false);}
    catch(Exception e){message="处理未完成，勿使用部分结果。"+e.Message;}
-   BeginInvoke((Action)(()=>{running=false;status.Text=message;foreach(Control b in Controls)if(b is Button)b.Enabled=true;folder.Enabled=Directory.Exists(last);}));
+   BeginInvoke((Action)(()=>{running=false;compare.Enabled=true;status.Text=message;foreach(Control b in Controls)if(b is Button)b.Enabled=true;folder.Enabled=Directory.Exists(last);}));
   });t1.Start();
  }
  [STAThread] public static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(Series.Choose())Application.Run(new Window());}

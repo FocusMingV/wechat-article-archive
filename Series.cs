@@ -4,6 +4,9 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyProduct("WeChat Article Archive")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+
 // Selected once per process. Never save the user's title in the repository.
 internal static class Series
 {

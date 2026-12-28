@@ -13,6 +13,9 @@ using System.Linq;
 using P=System.Drawing.Point;
 
 static class ArticleText {
+ public static string FileName(int? group){
+  return group.HasValue?"原文_群"+"ABC"[group.Value]+".txt":"原文.txt";
+ }
  public static Regex Start { get { return Series.Heading; } }
  public static string Extract(string raw, bool enforceEnding=true){
   if(string.IsNullOrWhiteSpace(raw)||raw.Length>32000)return null;
@@ -364,6 +367,7 @@ class Target : IChatPages {
 
 class Direct:Form {
  ComboBox mode;Label stepLabel;TextBox view;Label status,dirInfo;Button autoBtn,save,stop,probe;volatile bool cancel;ComboBox group;NumericUpDown steps;
+ CheckBox compare;
  string dir="",sample;Target verified;bool busy;
  Color teal=Color.FromArgb(0,106,93),ink=Color.FromArgb(25,56,66);
  Label Lab(string s,int x,int y,int w,int h,int size,bool bold=false){
@@ -373,7 +377,18 @@ class Direct:Form {
  Button Btn(string t,int x,int y,int w,EventHandler fn){
   var b=new Button{Text=t,Left=x,Top=y,Height=40,Width=w,BackColor=teal,ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};b.FlatAppearance.BorderSize=0;b.Click+=fn;Controls.Add(b);return b;
  }
- string PathFor(){return Path.Combine(dir,"原文_"+group.Text+".txt");}
+ string PathFor(){return Path.Combine(dir,ArticleText.FileName(compare.Checked?(int?)group.SelectedIndex:null));}
+ void ShowDestination(){
+  group.Visible=compare.Checked;
+  dirInfo.Left=compare.Checked?395:305;
+  dirInfo.Width=745-dirInfo.Left;
+  string file=Path.GetFileName(PathFor());
+  dirInfo.Text="保存到  "+file+Environment.NewLine+dir;
+  if(verified!=null)view.Clear();
+  Reset();
+  status.Text=Series.Title+"  ·  请试读并核对群名和保存文件。\r\n"+
+   (compare.Checked?"续采请保持目录和群标签与上次一致。":"单群保存为 "+file+"。续采带群标签的旧文件，请勾选“多群对照”。");
+ }
  void Reset(){verified=null;sample=null;autoBtn.Enabled=probe.Enabled=false;}
  void Toggle(bool on){
   busy=!on;foreach(Control c in Controls)if(!(c is Label))c.Enabled=on;
@@ -389,18 +404,20 @@ class Direct:Form {
   stop=Btn("停止采集",605,59,136,delegate{cancel=true;stop.Enabled=false;status.Text="正在停止…";});
   stop.Enabled=false;stop.BackColor=Color.FromArgb(157,66,45);
   Btn("选择本地目录",26,108,151,delegate{
-   using(var d=new FolderBrowserDialog{Description="请选择本地私密目录，按群追加保存为 UTF-8 文本。"}){
+   using(var d=new FolderBrowserDialog{Description="请选择本地私密目录，不同刊物或不同单群请分开存放。"}){
     if(d.ShowDialog()!=DialogResult.OK)return;
     try{
      if(d.SelectedPath.StartsWith(@"\\")||new DriveInfo(Path.GetPathRoot(d.SelectedPath)).DriveType!=DriveType.Fixed)throw new Exception("请选择本地固定磁盘。");
-     dir=d.SelectedPath;dirInfo.Text=dir;
+     dir=d.SelectedPath;ShowDestination();
     }catch(Exception ex){status.Text=ex.Message;}
    }
   });
-  group=new ComboBox{Left=190,Top=114,Width=93,DropDownStyle=ComboBoxStyle.DropDownList};group.Items.AddRange(new string[]{"群A","群B","群C"});group.SelectedIndex=0;Controls.Add(group);
+  compare=new CheckBox{Text="多群对照",Left=193,Top=108,Width=100,Height=40,ForeColor=ink};Controls.Add(compare);
+  group=new ComboBox{Left=298,Top=114,Width=83,DropDownStyle=ComboBoxStyle.DropDownList};
+  group.Items.AddRange(new string[]{"群A","群B","群C"});group.SelectedIndex=0;Controls.Add(group);
   string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
   dir=String.IsNullOrEmpty(local)?"":Path.Combine(local,"WeChatArticleArchive","原文采集");
-  dirInfo=Lab(dir,300,113,447,38,14);dirInfo.AutoEllipsis=true;
+  dirInfo=Lab("",305,105,440,48,14);dirInfo.AutoEllipsis=true;dirInfo.UseMnemonic=false;
   Btn("① 试读当前群",26,167,151,delegate{Begin(false);});
   mode=new ComboBox{Left=503,Top=24,Width=238,DropDownStyle=ComboBoxStyle.DropDownList};
   mode.Items.AddRange(new string[]{"自动滚到最早","向上指定步数","向下复查（指定步数）","向下补采到最新","先回到最早，再向下补采"});
@@ -426,11 +443,13 @@ class Direct:Form {
   Lab("预览  ·  补采时从当前屏开始，自动备份、去重追加，同期不同正文保留。",26,230,575,29,15,true);
   probe=Btn("后台试滚",605,214,136,delegate{Begin(false,true);});
   view=new TextBox{Left=26,Top=262,Width=715,Height=221,Multiline=true,ScrollBars=ScrollBars.Vertical,MaxLength=32000,BorderStyle=BorderStyle.FixedSingle,BackColor=Color.White};
-  Controls.Add(view);view.TextChanged+=delegate{Reset();};group.SelectedIndexChanged+=delegate{view.Clear();Reset();};
-  status=Lab(Series.Title+"  ·  请试读并核对群名、标签和保存目录。",26,498,715,76,16,true);
+  Controls.Add(view);view.TextChanged+=delegate{Reset();};
+  status=Lab("",26,498,715,76,16,true);
   status.BackColor=Color.FromArgb(223,242,239);status.Padding=new Padding(9);
   Lab("可最小化本工具。点“停止采集”结束，已保存的原文会保留。请将明文存放在本地私密目录。",26,590,733,32,14);
-  Reset();FormClosing+=delegate(object s,FormClosingEventArgs e){e.Cancel=busy;};
+  group.SelectedIndexChanged+=delegate{ShowDestination();};
+  compare.CheckedChanged+=delegate{ShowDestination();};
+  ShowDestination();FormClosing+=delegate(object s,FormClosingEventArgs e){e.Cancel=busy;};
  }
 
  void Begin(bool batch,bool test=false){
@@ -440,9 +459,12 @@ class Direct:Form {
   if(!batch&&!test){view.Clear();Reset();}
   bool down=mode.SelectedIndex>=2,rewind=mode.SelectedIndex==4;
   int? count=(mode.SelectedIndex==0||mode.SelectedIndex>=3)?(int?)null:(int)steps.Value;
-  if(batch&&MessageBox.Show(this,"来源群  "+verified.title+"\r\n目标文件  "+PathFor()+"\r\n"+(count.HasValue?(down?"向下复查 ":"向上采集 ")+count+" 步":rewind?"先向上回溯至起点，再自动向下补采到最新。先备份，再去重追加。":down?"从当前屏向下补采到最新。先备份已有文件，再去重追加。":"自动向上滚动，不限步数。多次重试仍无进展时停止。")+"\r\n后台采集期间可使用其他软件。请勿切换微信聊天或最小化微信。点“停止采集”结束。","核对来源群和保存文件",MessageBoxButtons.OKCancel,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
   string path=PathFor();
-  if(batch&&down&&!count.HasValue&&!File.Exists(path)){status.Text="请选择已有原文文件所在目录及正确群标签。首次采集请改用自动滚到最早。";return;}
+  if(batch&&down&&!count.HasValue&&!File.Exists(path)){
+   status.Text="找不到 "+Path.GetFileName(path)+"。请核对保存目录和多群对照设置。\r\n首次采集请选择“自动滚到最早”。";
+   return;
+  }
+  if(batch&&MessageBox.Show(this,"来源群  "+verified.title+"\r\n目标文件  "+PathFor()+"\r\n"+(count.HasValue?(down?"向下复查 ":"向上采集 ")+count+" 步":rewind?"先向上回溯至起点，再自动向下补采到最新。先备份，再去重追加。":down?"从当前屏向下补采到最新。先备份已有文件，再去重追加。":"自动向上滚动，不限步数。多次重试仍无进展时停止。")+"\r\n后台采集期间可使用其他软件。请勿切换微信聊天或最小化微信。点“停止采集”结束。","核对来源群和保存文件",MessageBoxButtons.OKCancel,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
   if(batch){
    try{Directory.CreateDirectory(dir);}catch(Exception ex){status.Text=ex.Message;return;}
 
@@ -472,7 +494,7 @@ class Direct:Form {
       if(match==null){
        match="";result=(test?result+"\r\n":"")+"当前群  "+window.title+"。当前列表没有完整一期。请核对群名，可从这里继续滚动查找。";
       }else
-      result=test?result+"\r\n当前群  "+window.title+"　·　试滚未保存文章":"群名  "+window.title+"　·　非空白字符 "+Regex.Replace(match,@"\s","").Length+"　·　尚未保存\r\n已识别文章。请核对文章、群名和群标签。";
+      result=test?result+"\r\n当前群  "+window.title+"　·　试滚未保存文章":"群名  "+window.title+"　·　非空白字符 "+Regex.Replace(match,@"\s","").Length+"　·　尚未保存\r\n请核对文章、群名和保存文件 "+Path.GetFileName(path)+"。";
      }else{
       if(verified.handle!=window.handle||verified.pid!=window.pid||verified.title!=window.title)throw new Exception("不是刚才试读的群，已停止。");
       window.CheckArea();

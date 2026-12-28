@@ -46,6 +46,18 @@ class SmokeTests
         }
     }
 
+    static string[] WorkbookText(string folder)
+    {
+        using (var zip = ZipFile.OpenRead(Directory.GetFiles(folder,"*.xlsx").Single()))
+        {
+            var docs = zip.Entries.Where(e=>e.FullName.StartsWith("xl/worksheets/")).Select(e=>{
+                using(var stream=e.Open()) return XDocument.Load(stream);
+            }).ToList();
+            Check(docs.Count==6 && !docs.Any(d=>d.ToString().Contains("private-source")), "six sheets without private paths");
+            return docs.SelectMany(d=>d.Descendants().Where(x=>x.Name.LocalName=="t")).Select(x=>x.Value).ToArray();
+        }
+    }
+
     static void Run(bool strict)
     {
         const string tail = "End of notice";
@@ -66,7 +78,12 @@ class SmokeTests
         Directory.CreateDirectory(dir);
         try
         {
-            string first = Path.Combine(dir,"private-source-name.txt");
+            Check(ArticleText.FileName(null)=="原文.txt" &&
+                Enumerable.Range(0,3).Select(i=>ArticleText.FileName(i)).SequenceEqual(
+                    new[]{"原文_群A.txt","原文_群B.txt","原文_群C.txt"}), "single file and legacy group names");
+            string first = Path.Combine(dir,ArticleText.FileName(null));
+            string legacy = Path.Combine(dir,ArticleText.FileName(1));
+            File.WriteAllText(legacy,bulletin,new UTF8Encoding(true));
             File.WriteAllText(first,normal,new UTF8Encoding(true));
             var pages = new Pages {pages = new[] {normal, secondPost, variant}};
             var run = new Collector(pages,first,true,null,normal);
@@ -80,6 +97,15 @@ class SmokeTests
             try { new Collector(pages,first,true,2,null).Run(); throw new Exception("did not stop"); }
             catch (OperationCanceledException) { }
             Check(bytes.SequenceEqual(File.ReadAllBytes(first)), "cancel preserves file");
+            Check(File.ReadAllText(legacy)==bulletin, "single supplement leaves group files unchanged");
+            string single = Path.Combine(dir,"single");
+            Merge.Run(new[]{first},single,s=>{},false);
+            var one=WorkbookText(single);
+            Check(one.Contains(normal) && one.Contains(variant) && one.Contains(secondPost) && !one.Contains(bulletin),
+                "single input keeps variants and excludes other sources");
+            Check(!one.Any(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"群\s*[ABC]|本期未见于|从部分群补入|该段未见于")),
+                "no group labels or comparison columns in single mode");
+            Check(File.ReadAllText(Path.Combine(single,"文章汇编.txt")).Contains("Plant swap"), "single text export");
             string second = Path.Combine(dir,"private-source-two.txt");
             if (strict) {
                 File.WriteAllText(second,normal + "\nprivate chatter");
@@ -89,16 +115,15 @@ class SmokeTests
             var all=Parser.Read(new Input {id=1,path=second});
             Check(all.Count==4 && all.Count(x=>x.Undated)==1 && all.Any(x=>x.period.Contains("2031-02-18")), "date range and undated input");
             Check(all.Single(x=>x.Original()==bulletin).parts.Count(p=>p.key=="News")==2,"labels derived from source");
-            Merge.Run(new[]{first,second,""},Path.Combine(dir,"out"),s=>{},false);
-            using (var zip = ZipFile.OpenRead(Directory.GetFiles(Path.Combine(dir,"out"),"*.xlsx").Single()))
-            {
-                var docs = zip.Entries.Where(e=>e.FullName.StartsWith("xl/worksheets/")).Select(e=>{
-                    using(var stream=e.Open()) return XDocument.Load(stream);
-                }).ToList();
-                Check(docs.Count==6 && !docs.Any(d=>d.ToString().Contains("private-source")), "no path or input filename in workbook");
-                var text = docs.SelectMany(d=>d.Descendants().Where(x=>x.Name.LocalName=="t")).Select(x=>x.Value).ToArray();
-                Check(text.Contains(normal) && text.Contains(variant) && text.Contains(schedule) && text.Contains(bare), "all versions preserved");
-            }
+            string output=Path.Combine(dir,"out");
+            Merge.Run(new[]{first,"",second},output,s=>{},false);
+            var text=WorkbookText(output);
+            Check(text.Contains(normal) && text.Contains(variant) && text.Contains(schedule) && text.Contains(bare), "all versions preserved");
+            Check(text.Contains("群A") && text.Contains("群C") && !text.Contains("群B"), "empty middle group retains slot C");
+            string onlyB=Path.Combine(dir,"onlyB");
+            Merge.Run(new[]{"",legacy,""},onlyB,s=>{},false);
+            var labeled=WorkbookText(onlyB);
+            Check(labeled.Contains("群B") && labeled.Contains(bulletin) && !labeled.Contains("群A"), "one labeled file stays labeled");
         }
         finally { Directory.Delete(dir, true); }
     }
