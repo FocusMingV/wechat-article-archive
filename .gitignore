@@ -1,0 +1,10 @@
+# Only the reviewed source files and project docs should be tracked.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/Archive.cs
+!/Merge.cs
+!/Series.cs
+!/SmokeTests.cs
+!/build.ps1
